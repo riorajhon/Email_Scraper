@@ -15,6 +15,7 @@ import time
 from urllib.parse import quote, unquote, urljoin
 
 import requests
+from requests.exceptions import RequestException
 from bs4 import BeautifulSoup
 from selenium import webdriver
 from selenium.webdriver.chrome.options import Options
@@ -69,6 +70,7 @@ HEADERS = {
     "Accept-Language": "en-US,en;q=0.5",
 }
 REQUEST_DELAY_SEC = 1.5
+REQUEST_TIMEOUT = 90
 PAGE_LOAD_TIMEOUT = 60
 # GitHub profile email link: <a class="Link--primary wb-break-all" href="mailto:...">...</a>
 PROFILE_EMAIL_SELECTOR = 'a[href^="mailto:"]'
@@ -136,7 +138,7 @@ def get_email_from_github_api(login: str) -> list[str]:
         r = requests.get(
             f"{API_USER_URL}/{login}",
             headers=headers,
-            timeout=15,
+            timeout=REQUEST_TIMEOUT,
         )
         if not r.ok:
             return emails
@@ -144,7 +146,7 @@ def get_email_from_github_api(login: str) -> list[str]:
         email = (data.get("email") or "").strip()
         if email and _is_allowed_email(email):
             emails.append(email.lower())
-    except Exception:
+    except RequestException:
         pass
     return emails
 
@@ -345,8 +347,13 @@ def run(country: str, start_page: int) -> None:
     # First request: get total pages (use page 1 to discover pagination)
     first_url = f"{SEARCH_URL}?{search_params}&p=1"
     print(f"Fetching first page to get total pages: {first_url}")
-    resp = requests.get(first_url, headers=HEADERS, timeout=30)
-    resp.raise_for_status()
+    try:
+        resp = requests.get(first_url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
+        resp.raise_for_status()
+    except RequestException as e:
+        print(f"Failed to load first page (timeout or error): {e}")
+        print("Skipping. Check your connection and try again.")
+        return
     soup = BeautifulSoup(resp.text, "html.parser")
     total_pages = get_total_pages(soup)
     print(f"Total pages for '{country}': {total_pages}")
@@ -362,8 +369,12 @@ def run(country: str, start_page: int) -> None:
         page_url = f"{SEARCH_URL}?{search_params}&p={page_num}"
         print(f"Page {page_num}/{total_pages}: {page_url}")
         time.sleep(REQUEST_DELAY_SEC)
-        resp = requests.get(page_url, headers=HEADERS, timeout=30)
-        resp.raise_for_status()
+        try:
+            resp = requests.get(page_url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
+            resp.raise_for_status()
+        except RequestException as e:
+            print(f"  Skipping page (timeout or error): {e}")
+            continue
         soup = BeautifulSoup(resp.text, "html.parser")
         logins = get_user_logins_from_search_page(soup)
 
@@ -379,8 +390,10 @@ def run(country: str, start_page: int) -> None:
                 if emails:
                     append_emails_to_file(out_file, emails)
                     print(f"     found {len(emails)} email(s) -> {out_file}")
+            except RequestException as e:
+                print(f"     skip (no answer): {e}")
             except Exception as e:
-                print(f"     request failed - {e}")
+                print(f"     skip: {e}")
 
     print(f"Done. Emails appended to {out_file}")
 
